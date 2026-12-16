@@ -371,6 +371,7 @@ def run_engine_core(
         from vllm_gr.patch import initialize_engine_core_beam_patches
 
         initialize_engine_core_beam_patches()
+        _maybe_start_delayed_cprofile()
         original_run(
             *args,
             dp_rank=dp_rank,
@@ -379,6 +380,45 @@ def run_engine_core(
         )
     finally:
         _run_engine_core_active = False
+
+
+def _maybe_start_delayed_cprofile() -> None:
+    """Diagnostic-only, env-gated cProfile inside the EngineCore process.
+
+    GR_CORE_PROFILE_DELAY / GR_CORE_PROFILE_SECONDS / GR_CORE_PROFILE_PATH
+    schedule a cProfile window after engine start and dump pstats on exit.
+    Never active by default; profiling overhead is not a perf conclusion.
+    """
+    import asyncio
+    import cProfile
+    import logging
+    import os
+    import pstats
+    import threading
+
+    delay = float(os.environ.get("GR_CORE_PROFILE_DELAY", "0") or 0)
+    seconds = float(os.environ.get("GR_CORE_PROFILE_SECONDS", "0") or 0)
+    path = os.environ.get("GR_CORE_PROFILE_PATH", "")
+    if delay <= 0 or seconds <= 0 or not path:
+        return
+
+    loop = asyncio.get_running_loop()
+
+    def start() -> None:
+        profile = cProfile.Profile()
+        profile.enable()
+        logging.warning(
+            "GR diagnostic cProfile window open for %.0fs", seconds)
+
+        def stop() -> None:
+            profile.disable()
+            profile.dump_stats(path)
+            logging.warning(
+                "GR diagnostic cProfile dumped to %s", path)
+
+        loop.call_later(seconds, stop)
+
+    loop.call_later(delay, start)
 
 
 def validate_engine_core_entrypoint_patch() -> str | None:
