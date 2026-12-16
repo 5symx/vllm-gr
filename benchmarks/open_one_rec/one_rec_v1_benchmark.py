@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 import time
@@ -91,6 +92,19 @@ def run_v1_benchmark(args, tokenizer, requests):
         seed=0,
     )
     samples = []
+    # Diagnostic-only, env-gated profiler injection: when GR_BENCH_PROFILER_DIR
+    # is set, the engine gets a torch profiler and requests listed in
+    # GR_BENCH_PROFILE_REQUESTS (global indices, comma separated) are traced.
+    # Profiled samples carry profiler overhead and are not perf conclusions.
+    _profile_requests = {
+        item for item in os.environ.get("GR_BENCH_PROFILE_REQUESTS", "").split(",") if item
+    }
+    _profile_dir = os.environ.get("GR_BENCH_PROFILER_DIR", "")
+    if _profile_dir:
+        engine_config["profiler_config"] = {
+            "profiler": "torch",
+            "torch_profiler_dir": _profile_dir,
+        }
     with tempfile.TemporaryDirectory(prefix="onerec-v1-") as directory:
         artifact = Path(directory) / "constraints.safetensors"
         artifact_digest, tokenizer_digest = build_artifact(
@@ -122,6 +136,9 @@ def run_v1_benchmark(args, tokenizer, requests):
                 row = index - args.warmup_requests if measured else index
                 if not llm.reset_prefix_cache():
                     raise RuntimeError(f"prefix cache reset failed before request {index}")
+                profiling = str(index) in _profile_requests
+                if profiling:
+                    llm.start_profile()
                 start = time.perf_counter_ns()
                 outputs = _resolve_beam_search(llm)(
                     [{"prompt": prompts[row]}], params, output_mode="full"
@@ -131,6 +148,10 @@ def run_v1_benchmark(args, tokenizer, requests):
                     for sequence in output.sequences:
                         _ = sequence.text
                 elapsed_ms = (time.perf_counter_ns() - start) / 1e6
+                if profiling:
+                    llm.stop_profile()
+                    print(f"profiled request {index} row {row} "
+                          f"len {lengths[row]}: {elapsed_ms:.1f} ms", flush=True)
                 if len(outputs) != 1 or len(outputs[0].sequences) != args.n:
                     raise RuntimeError("unexpected output/beam count")
                 beams = outputs[0].sequences
