@@ -157,6 +157,12 @@ def run_v1_benchmark(args, tokenizer, requests):
                 beams = outputs[0].sequences
                 if any(len(s.tokens) != lengths[row] + steps + 1 for s in beams):
                     raise RuntimeError("unexpected input/SID output length")
+                if os.environ.get("GR_BENCH_TRACE_REQUESTS"):
+                    print(
+                        f"[req] t={time.time():.3f} index={index} row={row} "
+                        f"len={lengths[row]} ms={elapsed_ms:.1f}",
+                        flush=True,
+                    )
                 if measured:
                     samples.append(
                         {
