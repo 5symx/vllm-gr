@@ -401,8 +401,12 @@ def _maybe_start_delayed_cprofile() -> None:
     path = os.environ.get("GR_CORE_PROFILE_PATH", "")
     if delay <= 0 or seconds <= 0 or not path:
         return
-
-    loop = asyncio.get_running_loop()
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        # No loop yet at entry time; skip instead of breaking engine startup.
+        logging.warning("GR diagnostic cProfile skipped: no running loop at entry")
+        return
 
     def start() -> None:
         profile = cProfile.Profile()
